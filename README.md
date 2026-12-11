@@ -30,6 +30,13 @@ ninja
 This produces `liblfi`, along with the `lfi-run` tool that can be used to run
 binaries at the command-line.
 
+To build only the Linux runtime static archive, which contains the core
+`lfi_*` API and Linux runtime symbols, run:
+
+```
+ninja -C build linux/liblfi-linux.a
+```
+
 See `core/include/lfi_core.h` and `linux/include/lfi_linux.h` for the API
 provided by `liblfi`.
 

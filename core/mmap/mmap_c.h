@@ -26,6 +26,11 @@ enum MMapError {
 
 typedef void (*MMapUpdateFn)(uintptr_t start, size_t len, struct MMapInfo info,
                              void *udata);
+typedef bool (*MMapVisitFn)(uintptr_t start, size_t len, struct MMapInfo info,
+                            void *udata);
+
+// Visit mappings in address order; stop and return false if the visitor fails.
+bool mmap_visit(const struct MMapAddrSpace *mm, MMapVisitFn fn, void *udata);
 
 struct MMapAddrSpace *mmap_create(uintptr_t start, size_t len, size_t pagesize);
 void mmap_destroy(struct MMapAddrSpace *mm);

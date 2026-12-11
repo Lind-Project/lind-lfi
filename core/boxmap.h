@@ -45,6 +45,11 @@ boxmap_reserve(struct BoxMap *map, size_t size);
 uintptr_t
 boxmap_addspace(struct BoxMap *map, size_t size);
 
+// Allocate at an exact address without replacing an existing allocation or
+// host mapping. Returns zero on failure.
+uintptr_t
+boxmap_addspace_at(struct BoxMap *map, uintptr_t at, size_t size);
+
 // boxmap_rmspace removes the given space from 'map'.
 void
 boxmap_rmspace(struct BoxMap *map, uintptr_t space, size_t size);
@@ -94,7 +99,7 @@ extalloc_is_full(struct ExtAlloc *a);
 uintptr_t
 extalloc_alloc(struct ExtAlloc *a, size_t n);
 
-void
+bool
 extalloc_allocat(struct ExtAlloc *a, uintptr_t at, size_t n);
 
 void

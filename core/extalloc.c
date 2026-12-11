@@ -110,14 +110,22 @@ extalloc_alloc(struct ExtAlloc *a, size_t n)
     return (a->base + idx) * a->chunksize;
 }
 
-void
+bool
 extalloc_allocat(struct ExtAlloc *a, uintptr_t at, size_t n)
 {
-    assert(at % a->chunksize == 0);
-    assert(n % a->chunksize == 0);
+    if (at % a->chunksize != 0 || n == 0 || n % a->chunksize != 0)
+        return false;
     at /= a->chunksize;
-    n = chunks_ceil(n, a->chunksize);
+    n /= a->chunksize;
+    if (at < a->base || at - a->base > a->size ||
+        n > a->size - (at - a->base))
+        return false;
+    for (size_t i = 0; i < n; i++) {
+        if (bit(a->bitvec, at - a->base + i))
+            return false;
+    }
     bitvec_set(a->bitvec, at - a->base, n, 1);
+    return true;
 }
 
 void

@@ -32,6 +32,8 @@ name(int err)
         return "sigaltstack failed";
     case LFI_ERR_UNSUPPORTED:
         return "unsupported option";
+    case LFI_ERR_INVAL:
+        return "invalid argument or state";
     default:
         return "unknown error";
     }

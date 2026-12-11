@@ -47,6 +47,13 @@ void mmap_destroy(struct MMapAddrSpace *mm) { delete mm; }
 
 void mmap_reset(struct MMapAddrSpace *mm) { mm->impl.reset(); }
 
+bool mmap_visit(const struct MMapAddrSpace *mm, MMapVisitFn fn, void *udata) {
+  return mm->impl.visit([fn, udata](uintptr_t start, size_t len,
+                                   mmap::MapInfo info) {
+    return fn(start, len, to_c(info), udata);
+  });
+}
+
 void mmap_enable_aslr(struct MMapAddrSpace *mm, uint64_t seed) {
   mm->impl.enable_aslr(seed);
 }

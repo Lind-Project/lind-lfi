@@ -2,17 +2,20 @@
 
 .text
 
-// lfi_ctx_entry(struct LFIContext *ctx, uintptr_t *host_sp_ptr, uintptr_t entry)
-.global lfi_ctx_entry
-.p2align 4
-lfi_ctx_entry:
-    // save callee-saved registers to stack
+.macro ctx_save_host
     pushq %r15
     pushq %r14
     pushq %r13
     pushq %r12
     pushq %rbx
     pushq %rbp
+.endm
+
+// lfi_ctx_entry(struct LFIContext *ctx, uintptr_t *host_sp_ptr, uintptr_t entry)
+.global lfi_ctx_entry
+.p2align 4
+lfi_ctx_entry:
+    ctx_save_host
     // save stack to host_sp_ptr
     movq %rsp, (%rsi)
     // put entrypoint in %r11
@@ -69,6 +72,22 @@ lfi_ctx_entry:
 
     jmpq *%r11
 
+// lfi_ctx_resume_entry(struct LFIContext *ctx)
+.global lfi_ctx_resume_entry
+.p2align 4
+lfi_ctx_resume_entry:
+    ctx_save_host
+    movq %rsp, REGS_HOST_SP(%rdi)
+    fpctrl_enter %rdi
+    // Unlike the synchronous syscall return, this entry has no guest
+    // callee-saved registers live on the host yet.
+    movq REGS_R12(%rdi), %r12
+    movq REGS_R13(%rdi), %r13
+    movq REGS_R14(%rdi), %r14
+    movq REGS_R15(%rdi), %r15
+    movq %rdi, %rcx
+    jmp .Lsyscall_restore
+
 // lfi_ctx_end(struct LFIContext *ctx, int val)
 .global lfi_ctx_end
 .p2align 4
@@ -78,7 +97,7 @@ lfi_ctx_end:
     // put val in the return register
     movq %rsi, %rax
     cld
-    // restore callee-saved registers saved in lfi_ctx_entry
+    // restore callee-saved registers saved by ctx_save_host
     popq %rbp
     popq %rbx
     popq %r12
@@ -111,6 +130,8 @@ lfi_syscall_entry:
     movq %r9,  REGS_R9(%rcx)
     movq %r10, REGS_R10(%rcx)
     movq %r11, REGS_R11(%rcx)
+    movq %r12, REGS_R12(%rcx)
+    movq %r13, REGS_R13(%rcx)
     fpctrl_exit %rcx
     movdqu %xmm0, REGS_XMM(0)(%rcx)
     movdqu %xmm1, REGS_XMM(1)(%rcx)
@@ -138,7 +159,9 @@ lfi_syscall_entry:
     callq lfi_syscall_handler
     popq %rcx
     fpctrl_pop_host %rcx
+    fpctrl_resume %rcx
 
+.Lsyscall_restore:
 #ifdef ENABLE_SEGUE
     seg_gs_set %rcx, %rax
 #endif
@@ -171,7 +194,6 @@ lfi_syscall_entry:
     movdqu REGS_XMM(13)(%rcx), %xmm13
     movdqu REGS_XMM(14)(%rcx), %xmm14
     movdqu REGS_XMM(15)(%rcx), %xmm15
-    fpctrl_resume %rcx
 #ifdef HAVE_PKU
     movq %rax, CTXREG_SCRATCH0_OFFSET(%r15)
     movq %rdx, CTXREG_SCRATCH1_OFFSET(%r15)

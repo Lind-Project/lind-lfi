@@ -155,6 +155,21 @@ lfi_opts(struct LFIEngine *lfi);
 struct LFIBox *
 lfi_box_new(struct LFIEngine *lfi);
 
+// Eagerly snapshot box at the absolute host base address new_offset. Supported
+// for fully isolated 4-GiB x86-64 boxes only. new_offset must be nonzero,
+// 4-GiB-aligned, and available (including guards); existing host mappings and
+// boxes are never replaced. Returns NULL and sets lfi_errno() on failure.
+//
+// All execution and host-side writes in the source must be paused until this
+// call completes. Mapping contents, protections, reservations, pinned flags,
+// callbacks and the return stub are copied at the same low-32-bit offsets.
+// Ordinary mappings, including shared/file mappings, become independent
+// private anonymous snapshots. Holes stay unmapped. Userdata is shallow-copied.
+// Embedded guest pointers are not rewritten: sandbox addressing masks their
+// high bits. Host resources and Linux runtime metadata are not duplicated.
+struct LFIBox *
+lfi_box_duplicate(struct LFIBox *box, size_t new_offset);
+
 // Return the engine that this box belongs to.
 struct LFIEngine *
 lfi_box_engine(struct LFIBox *box);
@@ -337,6 +352,21 @@ lfi_box_free(struct LFIBox *box);
 struct LFIContext *
 lfi_ctx_new(struct LFIBox *box, void *userdata);
 
+// Copy a paused context into a duplicated box from the same engine. The source
+// is unchanged. Relocates rsp, r14 (base), retaddr, and r11 (the saved runtime
+// call continuation, i.e. RIP; LFIRegs has no separate RIP field). Rebinds r15
+// and protection keys, copies ctxreg slots and relocates an in-box thread
+// pointer. Other guest registers and memory retain their original bit patterns.
+// Host stack/active invocation state is not inherited; userdata is shallow-
+// copied. Returns NULL and sets lfi_errno() on failure. Same platform and
+// configuration restrictions as lfi_box_duplicate.
+//
+// Use lfi_ctx_resume to enter the child at its relocated syscall continuation.
+// Arbitrary signal/ucontext state and in-flight host callbacks are not
+// captured by this API.
+struct LFIContext *
+lfi_ctx_duplicate(struct LFIContext *ctx, struct LFIBox *new_box);
+
 // Returns the ctxp user data pointer for ctx.
 void *
 lfi_ctx_data(struct LFIContext *ctx);
@@ -344,6 +374,21 @@ lfi_ctx_data(struct LFIContext *ctx);
 // Begins executing the sandbox context.
 int
 lfi_ctx_run(struct LFIContext *ctx, uintptr_t entry);
+
+// On x86-64, enter an inactive context at the LFI syscall continuation in r11,
+// as if the syscall handler returned. The context must contain saved syscall
+// state, e.g. from duplicating a context inside its syscall handler. The caller
+// may set regs->rax before resuming to supply the syscall result.
+//
+// Restores the saved general-purpose and XMM registers, except rcx is cleared
+// as on normal syscall return. FP control follows the usual switching rules;
+// this does not restore arbitrary CPU state (e.g. RFLAGS or upper YMM lanes).
+// Starts a new host invocation with the same exit contract as lfi_ctx_run,
+// not LFI_INVOKE. Returns true after lfi_ctx_exit, writing its code if the
+// output pointer is not NULL. On error, returns false, sets lfi_errno(), and
+// leaves the output untouched.
+bool
+lfi_ctx_resume(struct LFIContext *ctx, int *code);
 
 // Frees the sandbox context.
 void
@@ -375,10 +420,11 @@ void
 lfi_ctx_regs_relink_ctxreg(struct LFIContext *ctx);
 
 // Causes the sandbox context to exit with a given exit code, returning control
-// to lfi_ctx_run with that code.
+// to lfi_ctx_run or lfi_ctx_resume with that code.
 //
-// Only valid while the context is executing under lfi_ctx_run. Calling this
-// from inside an invocation (LFI_INVOKE) causes an abort.
+// Only valid while the context is executing under lfi_ctx_run or
+// lfi_ctx_resume. Calling this from inside an invocation (LFI_INVOKE) causes
+// an abort.
 void
 lfi_ctx_exit(struct LFIContext *ctx, int code);
 
@@ -452,6 +498,8 @@ enum {
     LFI_ERR_PKU = 6,
     // Option not supported in this configuration.
     LFI_ERR_UNSUPPORTED = 7,
+    // Invalid argument or context state.
+    LFI_ERR_INVAL = 8,
 };
 
 struct LFIInvokeInfo {

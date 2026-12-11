@@ -154,17 +154,19 @@ aslr_seed(void)
         (uint64_t) (uintptr_t) &seed;
 }
 
-EXPORT struct LFIBox *
-lfi_box_new(struct LFIEngine *engine)
+static struct LFIBox *
+box_new_at(struct LFIEngine *engine, uintptr_t at)
 {
-    struct LFIBox *box = malloc(sizeof(struct LFIBox));
+    struct LFIBox *box = calloc(1, sizeof(struct LFIBox));
     if (!box) {
         lfi_error = LFI_ERR_ALLOC;
         return NULL;
     }
 
     size_t size = engine->opts.boxsize;
-    uintptr_t base = boxmap_addspace(engine->bm, box_footprint(size));
+    uintptr_t base = at
+        ? boxmap_addspace_at(engine->bm, at, box_footprint(size))
+        : boxmap_addspace(engine->bm, box_footprint(size));
     if (base == 0) {
         lfi_error = LFI_ERR_BOXMAP;
         goto err1;
@@ -231,10 +233,22 @@ lfi_box_new(struct LFIEngine *engine)
 err3:
     pthread_mutex_destroy(&box->lk);
 err2:
+    if (box->sys_page && box->sys_page != MAP_FAILED) {
+        void *p = mmap(box->sys_page, engine->opts.pagesize, PROT_NONE,
+            MAP_ANONYMOUS | MAP_PRIVATE | MAP_FIXED, -1, 0);
+        if (p == MAP_FAILED)
+            ERROR("failed to clear sandbox runtime call page");
+    }
     boxmap_rmspace(engine->bm, base, box_footprint(size));
 err1:
     free(box);
     return NULL;
+}
+
+EXPORT struct LFIBox *
+lfi_box_new(struct LFIEngine *engine)
+{
+    return box_new_at(engine, 0);
 }
 
 EXPORT struct LFIEngine *
@@ -417,6 +431,86 @@ cbunmap(uintptr_t start, size_t len, struct MMapInfo info, void *udata)
         ERROR("failed to clear sandbox mapping %lx-%lx: %s",
             (unsigned long) start, (unsigned long) (start + len),
             strerror(errno));
+}
+
+#if defined(LFI_ARCH_X64)
+struct DuplicateMapping {
+    struct LFIBox *source;
+    struct LFIBox *dest;
+};
+
+static bool
+duplicate_mapping(uintptr_t start, size_t len, struct MMapInfo info,
+    void *userdata)
+{
+    struct DuplicateMapping *copy = userdata;
+    struct LFIBox *source = copy->source;
+    struct LFIBox *dest = copy->dest;
+    if (start == (uintptr_t) source->cbinfo.cbentries_box)
+        return box_duplicate_callbacks(source, dest);
+
+    uintptr_t addr = dest->base + (start - source->base);
+    int flags = (info.flags & ~LFI_MAP_SHARED) |
+        LFI_MAP_PRIVATE | LFI_MAP_ANONYMOUS;
+    if (mapmem(addr, len, LFI_PROT_READ | LFI_PROT_WRITE, flags, -1, 0,
+            dest->pkey) != 0)
+        return false;
+
+    // Paused sandbox code cannot observe this temporary read permission.
+    bool readable = (info.prot & LFI_PROT_READ) != 0;
+    if (!readable && protectmem((void *) start, len,
+            host_prot(info.prot) | PROT_READ, source->pkey) != 0)
+        return false;
+    memcpy((void *) addr, (void *) start, len);
+    if (!readable && protectmem((void *) start, len, host_prot(info.prot),
+            source->pkey) != 0) {
+        ERROR("failed to restore source mapping protections during duplication");
+        return false;
+    }
+
+    if (protectmem((void *) addr, len, host_prot(info.prot), dest->pkey) != 0)
+        return false;
+    return mmap_map_at(dest->mm, addr, len, info.prot, flags, -1, 0,
+               NULL, NULL) == addr;
+}
+#endif
+
+EXPORT struct LFIBox *
+lfi_box_duplicate(struct LFIBox *box, size_t new_offset)
+{
+#if defined(LFI_ARCH_X64)
+    if (box->size != gb(4) || box->engine->opts.stores_only) {
+        lfi_error = LFI_ERR_UNSUPPORTED;
+        return NULL;
+    }
+#ifdef STORES_ONLY
+    lfi_error = LFI_ERR_UNSUPPORTED;
+    return NULL;
+#endif
+    if (new_offset == 0 || new_offset % gb(4) != 0) {
+        lfi_error = LFI_ERR_BOXMAP;
+        return NULL;
+    }
+    pku_host_access();
+    BOX_LOCK(box, lk);
+    struct LFIBox *dest = box_new_at(box->engine, new_offset);
+    if (!dest)
+        return NULL;
+    struct DuplicateMapping copy = { .source = box, .dest = dest };
+    if (!mmap_visit(box->mm, duplicate_mapping, &copy)) {
+        lfi_error = LFI_ERR_MMAP;
+        lfi_box_free(dest);
+        return NULL;
+    }
+    dest->retaddr = box->retaddr
+        ? dest->base + (box->retaddr - box->base) : 0;
+    dest->max_exec = dest->base + (box->max_exec - box->base);
+    dest->userdata = box->userdata;
+    return dest;
+#else
+    lfi_error = LFI_ERR_UNSUPPORTED;
+    return NULL;
+#endif
 }
 
 lfiptr

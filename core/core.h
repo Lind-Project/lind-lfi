@@ -156,8 +156,8 @@ struct LFIContext {
     // Sandbox that this context is associated with.
     struct LFIBox *box;
 
-    // True while regs.host_sp refers to a frame pushed by lfi_ctx_entry rather
-    // than one pushed by lfi_trampoline.
+    // True while executing under lfi_ctx_run or lfi_ctx_resume rather than
+    // the trampoline.
     bool in_ctx_run;
 };
 
@@ -174,6 +174,10 @@ extern thread_local int lfi_error;
 extern thread_local char *lfi_error_desc;
 
 void lfi_box_cb_free(struct LFIBox *box);
+
+#if defined(LFI_ARCH_X64)
+bool box_duplicate_callbacks(struct LFIBox *source, struct LFIBox *dest);
+#endif
 
 void lfi_init_sigaltstack(struct LFIEngine *engine);
 

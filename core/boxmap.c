@@ -76,7 +76,7 @@ boxmap_active(struct BoxMap *map)
 // to the map. Returns a pointer to the new region, or NULL on failure. Must be
 // called with the map locked.
 static struct AddrRegion *
-addregion(struct BoxMap *map, size_t size, bool ondemand)
+addregion(struct BoxMap *map, size_t size, bool ondemand, uintptr_t at)
 {
     size_t chunk = map->opts.chunksize;
     size_t lo = map->opts.guard_lo;
@@ -102,8 +102,18 @@ addregion(struct BoxMap *map, size_t size, bool ondemand)
     // to place the allocatable part on a chunk boundary, which is common when
     // regions are placed next to each other.
     size_t mapsize = want;
-    void *p = mmap(NULL, mapsize, PROT_NONE, MAP_ANONYMOUS | MAP_PRIVATE, -1,
-        0);
+    if (at && (at % chunk != 0 || at < lo ||
+            at > UINTPTR_MAX - size || at + size > UINTPTR_MAX - hi))
+        return NULL;
+    // An mmap hint is non-destructive even on hosts without
+    // MAP_FIXED_NOREPLACE. Reject any placement other than the requested one.
+    void *p = mmap(at ? (void *) (at - lo) : NULL, mapsize, PROT_NONE,
+        MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+    if (at && p != (void *) (at - lo)) {
+        if (p != MAP_FAILED)
+            munmap(p, mapsize);
+        return NULL;
+    }
     if (p != MAP_FAILED && ((uintptr_t) p + lo) % chunk != 0) {
         munmap(p, mapsize);
         p = MAP_FAILED;
@@ -149,7 +159,7 @@ bool
 boxmap_reserve(struct BoxMap *map, size_t size)
 {
     pthread_mutex_lock(&map->lk);
-    bool ok = addregion(map, size, false) != NULL;
+    bool ok = addregion(map, size, false, 0) != NULL;
     pthread_mutex_unlock(&map->lk);
     return ok;
 }
@@ -169,11 +179,43 @@ boxmap_addspace(struct BoxMap *map, size_t size)
         }
     }
     // No reserved region has room: reserve a region for just this space.
-    struct AddrRegion *r = addregion(map, size, true);
+    struct AddrRegion *r = addregion(map, size, true, 0);
     if (r) {
         p = extalloc_alloc(r->alloc, size);
         assert(p != 0);
         r->active++;
+    }
+out:
+    pthread_mutex_unlock(&map->lk);
+    return p;
+}
+
+uintptr_t
+boxmap_addspace_at(struct BoxMap *map, uintptr_t at, size_t size)
+{
+    if (!at || at % map->opts.chunksize != 0 || size == 0 ||
+        size % map->opts.chunksize != 0 || size > UINTPTR_MAX - at)
+        return 0;
+    pthread_mutex_lock(&map->lk);
+    uintptr_t p = 0;
+    for (size_t i = 0; i < map->nregions; i++) {
+        struct AddrRegion *r = &map->regions[i];
+        uintptr_t base = (uintptr_t) r->base;
+        if (at >= base && at - base < r->size) {
+            if (extalloc_allocat(r->alloc, at, size)) {
+                r->active++;
+                p = at;
+            }
+            goto out;
+        }
+    }
+    struct AddrRegion *r = addregion(map, size, true, at);
+    if (r) {
+        bool ok = extalloc_allocat(r->alloc, at, size);
+        assert(ok);
+        (void) ok;
+        r->active++;
+        p = at;
     }
 out:
     pthread_mutex_unlock(&map->lk);

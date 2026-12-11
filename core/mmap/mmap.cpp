@@ -165,6 +165,15 @@ bool AddrSpace::query_page(uintptr_t addr, MapInfo *info) const {
   return true;
 }
 
+bool AddrSpace::visit(
+    const std::function<bool(uintptr_t, size_t, MapInfo)> &fn) const {
+  for (auto &e : regions_.get_overlapping(base_, base_ + len_)) {
+    if (!fn(to_addr(e.start), to_addr(e.end - e.start), e.val))
+      return false;
+  }
+  return true;
+}
+
 // The queries below cover every page touched by [addr, addr+len), so 'addr'
 // need not be page aligned. Callers keep addr+len within the address space, so
 // it does not overflow.

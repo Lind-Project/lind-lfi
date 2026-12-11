@@ -40,6 +40,7 @@ struct AddrSpace {
 
   Error unmap(uintptr_t addr, size_t len, UpdateFn ufn = nullptr);
   bool query_page(uintptr_t addr, MapInfo *info) const;
+  bool visit(const std::function<bool(uintptr_t, size_t, MapInfo)> &fn) const;
   // Return true if every page in [addr, addr+len) is covered by a mapping
   // whose protection includes all of 'prot' and whose flags contain none of
   // 'excl_flags'.
